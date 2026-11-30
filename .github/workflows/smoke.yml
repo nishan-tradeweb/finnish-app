@@ -1,0 +1,25 @@
+name: Smoke test finnish
+# Unpacks finnish-app.zip and runs the automated check (tests/smoke.js). Runs when you upload a new finnish-app.zip and whenever you press Run workflow.
+# It builds nothing and does not block "Build finnish"; open the run to see the PASS / FAIL lines.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['finnish-app.zip']
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Unpack the app
+        run: unzip -q finnish-app.zip -d app
+      - name: Install test browser
+        working-directory: app
+        run: |
+          npm i --no-audit --no-fund --no-save playwright
+          npx playwright install --with-deps chromium
+      - name: Run smoke test
+        working-directory: app
+        run: node tests/smoke.js
