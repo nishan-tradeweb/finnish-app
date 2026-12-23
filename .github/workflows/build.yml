@@ -1,0 +1,434 @@
+# finnish app: one zip in, choose WHICH platform to build when you press Run workflow.
+# Put this file at  .github/workflows/build.yml  in the app repository (nishan-tradeweb/finnish-app), next to finnish-app.zip.
+# It runs only when you press  Actions > Build finnish > Run workflow, and you pick one platform from the list (or "all").  It reads your Firebase / Google values from GitHub secrets,
+# so you never edit config.js by hand.  The Android key comes from the "Make Android key" workflow (keystore.yml), run once.
+#
+#  Android   -> finnish-1.0.0.apk (install on phones) and finnish-1.0.0.aab (upload to Google Play), signed with YOUR key
+#  Windows   -> finnish-setup-1.0.0.exe (installer) and finnish-portable-1.0.0.exe
+#  Web       -> published at https://nishan-tradeweb.github.io/finnish-app/  (ONE web version for both iPhone and Mac:
+#               iPhone Safari: Share > Add to Home Screen.  Mac Safari: File > Add to Dock.  Mac Chrome: Install.)
+#  Mac       -> finnish-1.0.0.dmg (real Mac app, Intel + Apple chips in one file; not signed yet, see the note in the Release)
+#  The real iPhone build is still left out on purpose until the web test is finished.
+#  Android, Windows and Mac files are also attached to a GitHub Release "v1.0.0" so each file gets a permanent download link.
+name: "Build finnish"
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "What to build (each choice is a separate run, so you can do them on different days)"
+        type: choice
+        default: android
+        options:
+          - android
+          - ios
+          - mac-store
+          - windows-store
+          - desktop-test-files
+          - web
+          - all
+
+permissions:
+  contents: write
+  actions: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: finnish-build-${{ inputs.platform }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "20"
+  FB_KEY: ${{ secrets.FIREBASE_API_KEY }}
+  FB_PROJECT: ${{ secrets.FIREBASE_PROJECT_ID }}
+  FB_REGION: ${{ secrets.FIREBASE_REGION }}
+  G_WEB: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+  G_ANDROID: ${{ secrets.GOOGLE_ANDROID_CLIENT_ID }}
+  G_DESKTOP: ${{ secrets.GOOGLE_DESKTOP_CLIENT_ID }}
+  G_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET }}
+  APPLE_SERVICES_ID: ${{ secrets.APPLE_SERVICES_ID }}
+  MS_MONTH: ${{ secrets.MS_PRODUCT_MONTHLY }}
+  MS_YEAR: ${{ secrets.MS_PRODUCT_YEARLY }}
+
+jobs:
+  # ------------------------------------------------------------------ web version (iPhone, Mac and any browser)
+  web:
+    if: ${{ inputs.platform == 'all' || inputs.platform == 'web' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract finnish-app.zip
+        run: |
+          test -f finnish-app.zip || { echo "finnish-app.zip not found in the repository root"; exit 1; }
+          rm -rf app && mkdir app && unzip -q finnish-app.zip -d app
+          if [ ! -f app/package.json ]; then inner=$(find app -maxdepth 2 -name package.json | head -n1 | xargs -r dirname); [ -n "$inner" ] || { echo "package.json not found in the zip"; exit 1; }; mv "$inner"/* "$inner"/.[!.]* app/ 2>/dev/null || true; fi
+      - name: Write settings (config.js) from your GitHub secrets
+        shell: bash
+        run: |
+          node -e "const fs=require('fs'),e=process.env,v=require('./app/package.json').version;fs.writeFileSync('app/www/config.js','window.FINNISH_CONFIG = '+JSON.stringify({version:v,firebase:{apiKey:e.FB_KEY||'',projectId:e.FB_PROJECT||'',region:e.FB_REGION||'us-central1'},google:{webClientId:e.G_WEB||'',androidClientId:e.G_ANDROID||'',desktopClientId:e.G_DESKTOP||'',desktopClientSecret:e.G_SECRET||''},apple:{servicesId:e.APPLE_SERVICES_ID||'',redirectURI:e.APPLE_SERVICES_ID?'https://nishan-tradeweb.github.io/finnish-app/':'',desktopPage:e.APPLE_SERVICES_ID?'https://finnishapp.com/apple-signin.html':''},billingLive:true,ms:{month:e.MS_MONTH||'',year:e.MS_YEAR||''},webAppUrl:'https://nishan-tradeweb.github.io/finnish-app/',support:'support@finnishapp.com'},null,2)+';\n')"
+          node app/scripts/check-config.js web
+          echo "config.js written (apiKey set: $([ -n "$FB_KEY" ] && echo yes || echo NO)); project: $FB_PROJECT"
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ env.NODE_VERSION }}" }
+      - name: Download fonts
+        working-directory: app
+        run: node scripts/fetch-fonts.mjs
+      - run: touch app/www/.nojekyll
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with: { path: app/www }
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  # ------------------------------------------------------------------ Android
+  android:
+    if: ${{ inputs.platform == 'all' || inputs.platform == 'android' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract finnish-app.zip
+        run: |
+          test -f finnish-app.zip || { echo "finnish-app.zip not found in the repository root"; exit 1; }
+          rm -rf app && mkdir app && unzip -q finnish-app.zip -d app
+          if [ ! -f app/package.json ]; then inner=$(find app -maxdepth 2 -name package.json | head -n1 | xargs -r dirname); [ -n "$inner" ] || { echo "package.json not found in the zip"; exit 1; }; mv "$inner"/* "$inner"/.[!.]* app/ 2>/dev/null || true; fi
+      - name: Write settings (config.js) from your GitHub secrets
+        shell: bash
+        run: |
+          node -e "const fs=require('fs'),e=process.env,v=require('./app/package.json').version;fs.writeFileSync('app/www/config.js','window.FINNISH_CONFIG = '+JSON.stringify({version:v,firebase:{apiKey:e.FB_KEY||'',projectId:e.FB_PROJECT||'',region:e.FB_REGION||'us-central1'},google:{webClientId:e.G_WEB||'',androidClientId:e.G_ANDROID||'',desktopClientId:e.G_DESKTOP||'',desktopClientSecret:e.G_SECRET||''},apple:{servicesId:e.APPLE_SERVICES_ID||'',redirectURI:e.APPLE_SERVICES_ID?'https://nishan-tradeweb.github.io/finnish-app/':'',desktopPage:e.APPLE_SERVICES_ID?'https://finnishapp.com/apple-signin.html':''},billingLive:true,ms:{month:e.MS_MONTH||'',year:e.MS_YEAR||''},webAppUrl:'https://nishan-tradeweb.github.io/finnish-app/',support:'support@finnishapp.com'},null,2)+';\n')"
+          node app/scripts/check-config.js android
+          echo "config.js written (apiKey set: $([ -n "$FB_KEY" ] && echo yes || echo NO)); project: $FB_PROJECT"
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ env.NODE_VERSION }}" }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+      - name: Android SDK (use the one already on the build machine, accept licences)
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"; echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          mkdir -p "$SDK/licenses" 2>/dev/null || sudo mkdir -p "$SDK/licenses"
+          W() { printf '\n%s\n' "$1" | tee -a "$SDK/licenses/$2" >/dev/null 2>&1 || printf '\n%s\n' "$1" | sudo tee -a "$SDK/licenses/$2" >/dev/null; }
+          W 24333f8a63b6825ea9c5514f83c2829b004d1fee android-sdk-license
+          W 8933bad161af4178b1185d1a37fbf41ea5269c55 android-sdk-license
+          W d56f5187479451eabf01fb78af6dfcb131a6481e android-sdk-license
+          W 84831b9409646a918e30573bab4c9c91346d8abd android-sdk-preview-license
+          sudo chown -R "$(id -u):$(id -g)" "$SDK" 2>/dev/null || true
+          ls "$SDK" "$SDK/licenses"
+      - name: Install
+        working-directory: app
+        run: |
+          npm install --no-audit --no-fund
+          node scripts/fetch-fonts.mjs
+      - name: Create the Android project
+        working-directory: app
+        run: |
+          npx cap add android
+          npx capacitor-assets generate --android || echo "icon generation skipped"
+          npx cap sync android
+      - name: Unlock the Android key
+        env:
+          PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          test -f keystore/finnish-release.jks.enc || { echo "No key yet. Run the workflow 'Make Android key' once first."; exit 1; }
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in keystore/finnish-release.jks.enc -out "$RUNNER_TEMP/ks.jks" -pass env:PW
+          B=$(base64 -w0 "$RUNNER_TEMP/ks.jks"); echo "::add-mask::$B"; echo "ANDROID_KEYSTORE_B64=$B" >> "$GITHUB_ENV"
+      - name: Patch (signing, version, sign-in link, print helper)
+        working-directory: app
+        run: |
+          export FINNISH_VERSION=$(node -p "require('./package.json').version")
+          export FINNISH_VERSION_CODE=${{ github.run_number }}
+          bash scripts/patch-android.sh
+      - name: Build signed release (APK and AAB)
+        working-directory: app/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: finnish
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease bundleRelease --no-daemon
+      - name: Name the files
+        run: |
+          V=$(node -p "require('./app/package.json').version")
+          mkdir -p out
+          cp app/android/app/build/outputs/apk/release/app-release.apk "out/finnish-$V.apk"
+          cp app/android/app/build/outputs/bundle/release/app-release.aab "out/finnish-$V.aab"
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with: { name: finnish-android, path: out/*, if-no-files-found: error }
+
+  # ------------------------------------------------------------------ Windows
+  windows:
+    if: ${{ inputs.platform == 'all' || inputs.platform == 'desktop-test-files' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract finnish-app.zip
+        shell: bash
+        run: |
+          test -f finnish-app.zip || { echo "finnish-app.zip not found in the repository root"; exit 1; }
+          rm -rf app && mkdir app && { if command -v unzip >/dev/null 2>&1; then unzip -q finnish-app.zip -d app; else powershell -NoProfile -Command "Expand-Archive -Force -Path finnish-app.zip -DestinationPath app"; fi; }
+          if [ ! -f app/package.json ]; then inner=$(find app -maxdepth 2 -name package.json | head -n1 | xargs -r dirname); [ -n "$inner" ] || { echo "package.json not found in the zip"; exit 1; }; mv "$inner"/* "$inner"/.[!.]* app/ 2>/dev/null || true; fi
+      - name: Write settings (config.js) from your GitHub secrets
+        shell: bash
+        run: |
+          node -e "const fs=require('fs'),e=process.env,v=require('./app/package.json').version;fs.writeFileSync('app/www/config.js','window.FINNISH_CONFIG = '+JSON.stringify({version:v,firebase:{apiKey:e.FB_KEY||'',projectId:e.FB_PROJECT||'',region:e.FB_REGION||'us-central1'},google:{webClientId:e.G_WEB||'',androidClientId:e.G_ANDROID||'',desktopClientId:e.G_DESKTOP||'',desktopClientSecret:e.G_SECRET||''},apple:{servicesId:e.APPLE_SERVICES_ID||'',redirectURI:e.APPLE_SERVICES_ID?'https://nishan-tradeweb.github.io/finnish-app/':'',desktopPage:e.APPLE_SERVICES_ID?'https://finnishapp.com/apple-signin.html':''},billingLive:true,ms:{month:e.MS_MONTH||'',year:e.MS_YEAR||''},webAppUrl:'https://nishan-tradeweb.github.io/finnish-app/',support:'support@finnishapp.com'},null,2)+';\n')"
+          node app/scripts/check-config.js desktop
+          echo "config.js written (apiKey set: $([ -n "$FB_KEY" ] && echo yes || echo NO)); project: $FB_PROJECT"
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ env.NODE_VERSION }}" }
+      - name: Build
+        working-directory: app
+        shell: bash
+        run: |
+          npm install --no-audit --no-fund
+          node scripts/fetch-fonts.mjs
+          npx electron-builder --win --publish never
+          ls dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finnish-windows
+          path: |
+            app/dist/finnish-setup-*.exe
+            app/dist/finnish-portable-*.exe
+          if-no-files-found: error
+
+  # ------------------------------------------------------------------ Mac
+  mac:
+    if: ${{ inputs.platform == 'all' || inputs.platform == 'desktop-test-files' }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract finnish-app.zip
+        shell: bash
+        run: |
+          test -f finnish-app.zip || { echo "finnish-app.zip not found in the repository root"; exit 1; }
+          rm -rf app && mkdir app && unzip -q finnish-app.zip -d app
+          if [ ! -f app/package.json ]; then inner=$(find app -maxdepth 2 -name package.json | head -n1 | xargs -r dirname); [ -n "$inner" ] || { echo "package.json not found in the zip"; exit 1; }; mv "$inner"/* "$inner"/.[!.]* app/ 2>/dev/null || true; fi
+      - name: Write settings (config.js) from your GitHub secrets
+        shell: bash
+        run: |
+          node -e "const fs=require('fs'),e=process.env,v=require('./app/package.json').version;fs.writeFileSync('app/www/config.js','window.FINNISH_CONFIG = '+JSON.stringify({version:v,firebase:{apiKey:e.FB_KEY||'',projectId:e.FB_PROJECT||'',region:e.FB_REGION||'us-central1'},google:{webClientId:e.G_WEB||'',androidClientId:e.G_ANDROID||'',desktopClientId:e.G_DESKTOP||'',desktopClientSecret:e.G_SECRET||''},apple:{servicesId:e.APPLE_SERVICES_ID||'',redirectURI:e.APPLE_SERVICES_ID?'https://nishan-tradeweb.github.io/finnish-app/':'',desktopPage:e.APPLE_SERVICES_ID?'https://finnishapp.com/apple-signin.html':''},billingLive:true,ms:{month:e.MS_MONTH||'',year:e.MS_YEAR||''},webAppUrl:'https://nishan-tradeweb.github.io/finnish-app/',support:'support@finnishapp.com'},null,2)+';\n')"
+          node app/scripts/check-config.js desktop
+          echo "config.js written (apiKey set: $([ -n "$FB_KEY" ] && echo yes || echo NO)); project: $FB_PROJECT"
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ env.NODE_VERSION }}" }
+      - name: Build
+        working-directory: app
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          npm install --no-audit --no-fund
+          node scripts/fetch-fonts.mjs
+          npx electron-builder --mac --publish never
+          ls dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finnish-mac
+          path: app/dist/finnish-*.dmg
+          if-no-files-found: error
+
+  # ------------------------------------------------------------------ iPhone / iPad (TestFlight)
+  # With the Apple secrets set it builds a signed app and uploads it to App Store Connect (TestFlight). Without them it only checks that the app compiles.
+  ios:
+    if: ${{ inputs.platform == 'all' || inputs.platform == 'ios' }}
+    runs-on: macos-15
+    env:
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract finnish-app.zip
+        shell: bash
+        run: |
+          test -f finnish-app.zip || { echo "finnish-app.zip not found in the repository root"; exit 1; }
+          rm -rf app && mkdir app && unzip -q finnish-app.zip -d app
+          if [ ! -f app/package.json ]; then inner=$(find app -maxdepth 2 -name package.json | head -n1 | xargs -r dirname); [ -n "$inner" ] || { echo "package.json not found in the zip"; exit 1; }; mv "$inner"/* "$inner"/.[!.]* app/ 2>/dev/null || true; fi
+      - name: Write settings (config.js) from your GitHub secrets
+        shell: bash
+        run: |
+          node -e "const fs=require('fs'),e=process.env,v=require('./app/package.json').version;fs.writeFileSync('app/www/config.js','window.FINNISH_CONFIG = '+JSON.stringify({version:v,firebase:{apiKey:e.FB_KEY||'',projectId:e.FB_PROJECT||'',region:e.FB_REGION||'us-central1'},google:{webClientId:e.G_WEB||'',androidClientId:e.G_ANDROID||'',desktopClientId:e.G_DESKTOP||'',desktopClientSecret:e.G_SECRET||''},apple:{servicesId:e.APPLE_SERVICES_ID||'',redirectURI:e.APPLE_SERVICES_ID?'https://nishan-tradeweb.github.io/finnish-app/':'',desktopPage:e.APPLE_SERVICES_ID?'https://finnishapp.com/apple-signin.html':''},billingLive:true,ms:{month:e.MS_MONTH||'',year:e.MS_YEAR||''},webAppUrl:'https://nishan-tradeweb.github.io/finnish-app/',support:'support@finnishapp.com'},null,2)+';\n')"
+          node app/scripts/check-config.js ios
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ env.NODE_VERSION }}" }
+      - name: Create and patch the iOS project
+        working-directory: app
+        run: |
+          npm install --no-audit --no-fund
+          node scripts/fetch-fonts.mjs
+          npx cap add ios
+          cp store-assets/app-store-icon-1024.png assets/icon-only.png   # iPhone/App Store icon must be a full square (Apple rounds it itself)
+          npx capacitor-assets generate --ios || echo "icon generation skipped"
+          export FINNISH_VERSION=$(node -p "require('./package.json').version")
+          export FINNISH_BUILD=${{ github.run_number }}
+          bash scripts/patch-ios.sh
+          npx cap sync ios
+      - name: Signed build and upload to TestFlight
+        if: env.ASC_KEY_ID != '' && env.ASC_ISSUER_ID != '' && env.ASC_KEY_P8 != '' && env.APPLE_TEAM_ID != ''
+        working-directory: app/ios/App
+        run: |
+          mkdir -p "$RUNNER_TEMP/asc" && printf '%s' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8"
+          AUTH="-allowProvisioningUpdates -authenticationKeyPath $RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8 -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID"
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>method</key><string>app-store-connect</string>
+          <key>destination</key><string>upload</string>
+          <key>teamID</key><string>$APPLE_TEAM_ID</string>
+          <key>signingStyle</key><string>automatic</string>
+          </dict></plist>
+          EOF
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/App.xcarchive" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" $AUTH archive
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            $AUTH
+          echo "Uploaded to App Store Connect. It shows in TestFlight after Apple finishes processing (about 10-30 minutes)."
+      - name: Compile check only (Apple secrets not set yet)
+        if: env.ASC_KEY_ID == '' || env.ASC_ISSUER_ID == '' || env.ASC_KEY_P8 == '' || env.APPLE_TEAM_ID == ''
+        working-directory: app/ios/App
+        run: |
+          echo "::notice::Apple secrets are not set, so this only checks that the iOS app compiles. Nothing is uploaded."
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
+  # ------------------------------------------------------------------ Mac App Store (TestFlight for Mac)
+  mas:
+    if: ${{ inputs.platform == 'all' || inputs.platform == 'mac-store' }}
+    runs-on: macos-15
+    env:
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      MAC_CERTS_P12: ${{ secrets.MAC_CERTS_P12_BASE64 }}
+      MAC_CERTS_PASSWORD: ${{ secrets.MAC_CERTS_PASSWORD }}
+      MAC_PROFILE: ${{ secrets.MAC_PROVISION_PROFILE_BASE64 }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract finnish-app.zip
+        shell: bash
+        run: |
+          test -f finnish-app.zip || { echo "finnish-app.zip not found in the repository root"; exit 1; }
+          rm -rf app && mkdir app && unzip -q finnish-app.zip -d app
+          if [ ! -f app/package.json ]; then inner=$(find app -maxdepth 2 -name package.json | head -n1 | xargs -r dirname); [ -n "$inner" ] || { echo "package.json not found in the zip"; exit 1; }; mv "$inner"/* "$inner"/.[!.]* app/ 2>/dev/null || true; fi
+      - name: Write settings (config.js) from your GitHub secrets
+        shell: bash
+        run: |
+          node -e "const fs=require('fs'),e=process.env,v=require('./app/package.json').version;fs.writeFileSync('app/www/config.js','window.FINNISH_CONFIG = '+JSON.stringify({version:v,firebase:{apiKey:e.FB_KEY||'',projectId:e.FB_PROJECT||'',region:e.FB_REGION||'us-central1'},google:{webClientId:e.G_WEB||'',androidClientId:e.G_ANDROID||'',desktopClientId:e.G_DESKTOP||'',desktopClientSecret:e.G_SECRET||''},apple:{servicesId:e.APPLE_SERVICES_ID||'',redirectURI:e.APPLE_SERVICES_ID?'https://nishan-tradeweb.github.io/finnish-app/':'',desktopPage:e.APPLE_SERVICES_ID?'https://finnishapp.com/apple-signin.html':''},billingLive:true,ms:{month:e.MS_MONTH||'',year:e.MS_YEAR||''},webAppUrl:'https://nishan-tradeweb.github.io/finnish-app/',support:'support@finnishapp.com'},null,2)+';\n')"
+          node app/scripts/check-config.js mas
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ env.NODE_VERSION }}" }
+      - name: Check the Apple secrets
+        id: gate
+        run: |
+          if [ -n "$APPLE_TEAM_ID" ] && [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ] && [ -n "$ASC_KEY_P8" ] && [ -n "$MAC_CERTS_P12" ] && [ -n "$MAC_CERTS_PASSWORD" ] && [ -n "$MAC_PROFILE" ]; then echo "go=yes" >> "$GITHUB_OUTPUT"; else echo "go=no" >> "$GITHUB_OUTPUT"; echo "::notice::Mac App Store build skipped: the Apple / Mac certificate secrets are not all set yet."; fi
+      - name: Build the signed Mac App Store package
+        if: steps.gate.outputs.go == 'yes'
+        working-directory: app
+        env:
+          CSC_LINK: ${{ secrets.MAC_CERTS_P12_BASE64 }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CERTS_PASSWORD }}
+        run: |
+          npm install --no-audit --no-fund
+          node scripts/fetch-fonts.mjs
+          printf '%s' "$MAC_PROFILE" | base64 --decode > build/embedded.provisionprofile
+          sed -i '' "s/TEAMID/$APPLE_TEAM_ID/g" build/entitlements.mas.plist
+          if grep -q TEAMID build/entitlements.mas.plist || ! grep -q "$APPLE_TEAM_ID" build/entitlements.mas.plist; then echo "::error::Team ID was not put into the Mac entitlements"; exit 1; fi
+          test -s build/embedded.provisionprofile || { echo "::error::MAC_PROVISION_PROFILE_BASE64 did not produce a provisioning profile"; exit 1; }
+          node -e "const fs=require('fs'),p=require('./package.json'),b=${{ github.run_number }};p.build.mas.extendInfo=Object.assign({},p.build.mas.extendInfo,{ElectronTeamID:process.env.APPLE_TEAM_ID,ITSAppUsesNonExemptEncryption:false});p.build.mas.bundleVersion=String(b);p.build.mas.bundleShortVersion=p.version;fs.writeFileSync('package.json',JSON.stringify(p,null,2))"
+          npx electron-builder --mac mas --publish never
+          ls dist dist/mas-universal 2>/dev/null || true
+      - name: Upload to App Store Connect (TestFlight)
+        if: steps.gate.outputs.go == 'yes'
+        working-directory: app
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys && printf '%s' "$ASC_KEY_P8" > ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8
+          PKG=$(ls dist/*.pkg dist/mas-universal/*.pkg 2>/dev/null | head -n1); test -n "$PKG" || { echo "no .pkg was produced"; exit 1; }
+          xcrun altool --upload-app --type macos -f "$PKG" --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+          echo "Uploaded. It shows in TestFlight (Mac) after Apple finishes processing."
+
+  # ------------------------------------------------------------------ Microsoft Store package (.msix)
+  msix:
+    if: ${{ inputs.platform == 'all' || inputs.platform == 'windows-store' }}
+    runs-on: windows-latest
+    env:
+      MS_IDENTITY: ${{ secrets.MS_IDENTITY_NAME }}
+      MS_PUBLISHER: ${{ secrets.MS_PUBLISHER }}
+      MS_PUBLISHER_DISPLAY: ${{ secrets.MS_PUBLISHER_DISPLAY_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract finnish-app.zip
+        shell: bash
+        run: |
+          test -f finnish-app.zip || { echo "finnish-app.zip not found in the repository root"; exit 1; }
+          rm -rf app && mkdir app && unzip -q finnish-app.zip -d app
+          if [ ! -f app/package.json ]; then inner=$(find app -maxdepth 2 -name package.json | head -n1 | xargs -r dirname); [ -n "$inner" ] || { echo "package.json not found in the zip"; exit 1; }; mv "$inner"/* "$inner"/.[!.]* app/ 2>/dev/null || true; fi
+      - name: Write settings (config.js) from your GitHub secrets
+        shell: bash
+        run: |
+          node -e "const fs=require('fs'),e=process.env,v=require('./app/package.json').version;fs.writeFileSync('app/www/config.js','window.FINNISH_CONFIG = '+JSON.stringify({version:v,firebase:{apiKey:e.FB_KEY||'',projectId:e.FB_PROJECT||'',region:e.FB_REGION||'us-central1'},google:{webClientId:e.G_WEB||'',androidClientId:e.G_ANDROID||'',desktopClientId:e.G_DESKTOP||'',desktopClientSecret:e.G_SECRET||''},apple:{servicesId:e.APPLE_SERVICES_ID||'',redirectURI:e.APPLE_SERVICES_ID?'https://nishan-tradeweb.github.io/finnish-app/':'',desktopPage:e.APPLE_SERVICES_ID?'https://finnishapp.com/apple-signin.html':''},billingLive:true,ms:{month:e.MS_MONTH||'',year:e.MS_YEAR||''},webAppUrl:'https://nishan-tradeweb.github.io/finnish-app/',support:'support@finnishapp.com'},null,2)+';\n')"
+          node app/scripts/check-config.js msix
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ env.NODE_VERSION }}" }
+      - name: Check the Microsoft values
+        id: gate
+        shell: bash
+        run: |
+          if [ -n "$MS_IDENTITY" ] && [ -n "$MS_PUBLISHER" ] && [ -n "$MS_PUBLISHER_DISPLAY" ]; then echo "go=yes" >> "$GITHUB_OUTPUT"; else echo "go=no" >> "$GITHUB_OUTPUT"; echo "::notice::Microsoft Store package skipped: MS_IDENTITY_NAME, MS_PUBLISHER and MS_PUBLISHER_DISPLAY_NAME secrets are not set yet."; fi
+      - uses: actions/setup-dotnet@v4
+        if: steps.gate.outputs.go == 'yes'
+        with: { dotnet-version: "8.0.x" }
+      - name: Build the Store helper program
+        if: steps.gate.outputs.go == 'yes'
+        working-directory: app/win-helper
+        shell: bash
+        run: |
+          dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o out
+          mkdir -p ../build/helper && cp out/StoreHelper.exe ../build/helper/StoreHelper.exe
+      - name: Build the .msix
+        if: steps.gate.outputs.go == 'yes'
+        working-directory: app
+        shell: bash
+        run: |
+          npm install --no-audit --no-fund
+          node scripts/fetch-fonts.mjs
+          node -e "const fs=require('fs'),e=process.env,p=require('./package.json'),b=${{ github.run_number }};p.build.appx.identityName=e.MS_IDENTITY;p.build.appx.publisher=e.MS_PUBLISHER;p.build.appx.publisherDisplayName=e.MS_PUBLISHER_DISPLAY;p.build.extraResources=[{from:'build/helper/StoreHelper.exe',to:'StoreHelper.exe'}];const v=p.version.split('.');p.version=v[0]+'.'+v[1]+'.'+b+'.0';p.build.win.target=[{target:'appx',arch:['x64']}];delete p.build.win.fileAssociations;fs.writeFileSync('package.json',JSON.stringify(p,null,2))"
+          if grep -q 'SET-BY-BUILD' package.json; then echo '::error::Microsoft identity values were not filled in package.json'; exit 1; fi
+          npx electron-builder --win appx --publish never
+          ls dist
+      - uses: actions/upload-artifact@v4
+        if: steps.gate.outputs.go == 'yes'
+        with:
+          name: finnish-microsoft-store
+          path: app/dist/*.appx
+          if-no-files-found: error
+
+  # ------------------------------------------------------------------ one place with permanent download links
+  release:
+    if: ${{ inputs.platform == 'all' }}
+    needs: [android, windows, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la files
+          V=$(echo files/finnish-*.apk | sed -E 's#.*/finnish-(.*)\.apk#\1#')
+          TAG="v$V"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" files/* --clobber
+          else
+            gh release create "$TAG" files/* --title "finnish $V" --notes "finnish $V: Android (apk, aab), Windows (setup, portable), Mac (dmg). The Mac app is not signed with an Apple certificate yet: on first open, right-click the app > Open > Open. If macOS says it is damaged, run in Terminal: xattr -cr \"/Applications/finnish - script studio.app\""
+          fi
